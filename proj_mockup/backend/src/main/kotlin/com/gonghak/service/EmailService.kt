@@ -71,7 +71,7 @@ class EmailService(
         isCoProfessor: Boolean = false
     ): PendingEmailJob? {
         val cleanEmail = recipientEmail.trim()
-        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) return null
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@") || cleanEmail.any { it == '\r' || it == '\n' }) return null
 
         val categoryLabel = when (category) {
             QuestionCategory.GRADE -> "성적"
@@ -163,6 +163,88 @@ class EmailService(
             messageId = replyRoute?.messageId,
             htmlBody = htmlBody,
             inlineImages = inlineImages
+        )
+    }
+
+    /**
+     * Records an outbox row for a semester-change announcement sent to a professor with a linked email.
+     */
+    fun enqueueSemesterChangeEmail(
+        recipientEmail: String,
+        professorId: UUID,
+        professorName: String,
+        previousSemester: String,
+        currentSemester: String,
+        isNewSemester: Boolean
+    ): PendingEmailJob? {
+        val cleanEmail = recipientEmail.trim()
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@") || cleanEmail.any { it == '\r' || it == '\n' }) return null
+
+        val prevLabel = SemesterUtils.formatDisplayLabel(previousSemester)
+        val nextLabel = SemesterUtils.formatDisplayLabel(currentSemester)
+        val safeNextLabel = PasswordSecurity.sanitizeHeaderValue(nextLabel)
+
+        val subject = if (isNewSemester) {
+            "[새 학기 안내] ${safeNextLabel}가 시작되었습니다."
+        } else {
+            "[학기 변경 안내] 활성 학기가 ${safeNextLabel}(으)로 변경되었습니다."
+        }
+
+        val body = buildString {
+            appendLine("안녕하십니까, ${professorName} 교수님.")
+            if (isNewSemester) {
+                appendLine("광운대학교 학업 Q&A 포럼의 활성 학기가 새 학기로 전환되어 안내 메일을 발송합니다.")
+            } else {
+                appendLine("광운대학교 학업 Q&A 포럼의 현재 활성 학기가 변경되어 안내 메일을 발송합니다.")
+            }
+            appendLine("--------------------------------------------------")
+            appendLine("• 이전 학기: $prevLabel ($previousSemester)")
+            appendLine("• ${if (isNewSemester) "현재 학기" else "변경된 학기"}: $nextLabel ($currentSemester)")
+            appendLine("--------------------------------------------------")
+            if (isNewSemester) {
+                appendLine("포털에 로그인해 '화면 · 알림 설정' 또는 '알림 · 이메일 설정'에서 새 학기 담당 교과목을 선택하거나 직접 추가해 주세요.")
+                appendLine("이전 학기에 등록된 질문과 답변은 학기 연동 기록을 통해 계속 확인하실 수 있습니다.")
+            } else {
+                appendLine("포털의 과목 목록과 질문 화면이 ${nextLabel} 기준으로 표시됩니다.")
+                appendLine("필요하신 경우 포털 설정에서 담당 교과목 선택 상태를 확인해 주세요.")
+            }
+        }
+
+        val htmlBody = runCatching {
+            EmailThreadHtmlRenderer.renderSemesterChangeHtml(
+                professorName = professorName,
+                previousSemester = previousSemester,
+                currentSemester = currentSemester,
+                isNewSemester = isNewSemester
+            )
+        }.getOrNull()
+
+        val logId = UUID.randomUUID()
+        val insertOutbox: () -> Unit = {
+            EmailLogsTable.insert {
+                it[id] = logId
+                it[EmailLogsTable.recipientEmail] = cleanEmail
+                it[EmailLogsTable.professorId] = professorId
+                it[EmailLogsTable.questionId] = null
+                it[EmailLogsTable.subject] = subject.take(250)
+                it[EmailLogsTable.body] = body
+                it[EmailLogsTable.status] = "QUEUED"
+                it[EmailLogsTable.createdAt] = Instant.now()
+            }
+        }
+
+        if (TransactionManager.currentOrNull() != null) {
+            insertOutbox()
+        } else {
+            transaction { insertOutbox() }
+        }
+
+        return PendingEmailJob(
+            logId = logId,
+            recipientEmail = cleanEmail,
+            subject = subject,
+            body = body,
+            htmlBody = htmlBody
         )
     }
 

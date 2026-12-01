@@ -95,6 +95,7 @@ export default function NotificationDropdown({ isOpen, onClose, onSelectQuestion
                   {n.type === 'new_answer' && '답변 완료'}
                   {n.type === 'new_question' && '새 질문'}
                   {n.type === 'co_prof_question' && '동일 과목/그룹'}
+                  {(n.type === 'semester_changed' || n.type === 'SEMESTER_CHANGED') && '학기 안내'}
                 </span>
                 <span className="notif-time">
                   {formatTime(n.createdAt)}

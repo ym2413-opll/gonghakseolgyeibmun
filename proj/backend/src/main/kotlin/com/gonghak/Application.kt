@@ -304,7 +304,7 @@ fun Application.module() {
         questionRoutes(questionService, userService)
         notificationRoutes(notificationService, emailService, userService, webPushService)
         attachmentRoutes(attachmentService, userService)
-        adminRoutes(userService, questionService, emailService)
+        adminRoutes(userService, questionService, emailService, notificationService)
         webhookRoutes(emailReplyService)
     }
 }

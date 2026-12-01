@@ -6,6 +6,7 @@ import com.gonghak.models.UserRole
 import com.gonghak.service.AdminTrashService
 import com.gonghak.service.EmailService
 import com.gonghak.service.ExcelCourseImporter
+import com.gonghak.service.NotificationService
 import com.gonghak.service.QuestionService
 import com.gonghak.service.UserService
 import kotlinx.serialization.json.Json
@@ -42,7 +43,8 @@ private suspend inline fun <reified T> ApplicationCall.respondServiceCall(
 fun Route.adminRoutes(
     userService: UserService,
     questionService: QuestionService,
-    emailService: EmailService
+    emailService: EmailService,
+    notificationService: NotificationService? = null
 ) {
     suspend fun ApplicationCall.requireAdmin(): UUID? {
         val activeUser = requireAuthenticatedUser(userService, allowDemoHeader = false) ?: return null
@@ -259,7 +261,15 @@ fun Route.adminRoutes(
             call.requireAdmin() ?: return@post
             val request = call.receive<SemesterRolloverRequest>()
             call.respondServiceCall(HttpStatusCode.OK, "현재 활성 학기 및 강의 연동이 반영되었습니다.") {
-                userService.rolloverSemester(request)
+                val result = userService.rolloverSemester(request)
+                if (result.previousSemester != result.currentSemester) {
+                    runCatching {
+                        notificationService?.notifySemesterChanged(result.previousSemester, result.currentSemester)
+                    }.onFailure { ex ->
+                        call.application.environment.log.warn("[AdminRoutes] Semester change notification failed: ${ex.message}")
+                    }
+                }
+                result
             }
         }
 
@@ -313,12 +323,20 @@ fun Route.adminRoutes(
                     throw IllegalArgumentException(".xlsx 형식의 엑셀 파일만 업로드할 수 있습니다.")
                 }
 
+                val prevSemBeforeImport = if (setAsCurrent) userService.getCurrentSemester() else null
                 val result = userService.importCoursesFromExcel(
                     fileBytes = bytes,
                     overrideSemester = overrideSemester,
                     autoLinkPrevSemester = autoLinkPrev,
                     setAsCurrentSemester = setAsCurrent
                 )
+                if (setAsCurrent && prevSemBeforeImport != null && prevSemBeforeImport != result.semester) {
+                    runCatching {
+                        notificationService?.notifySemesterChanged(prevSemBeforeImport, result.semester)
+                    }.onFailure { ex ->
+                        call.application.environment.log.warn("[AdminRoutes] Excel semester change notification failed: ${ex.message}")
+                    }
+                }
                 call.respond(
                     HttpStatusCode.OK,
                     ApiResponse(
@@ -499,7 +517,8 @@ fun Route.adminRoutes(
                 )
             }
             call.respondServiceCall(HttpStatusCode.OK, "${request.operations.size}건의 변경 사항이 일괄 적용되었습니다.") {
-                DatabaseFactory.adminTransaction("batchCommit") {
+                val semesterChanges = mutableListOf<Pair<String, String>>()
+                val commitResult = DatabaseFactory.adminTransaction("batchCommit") {
                     val summary = mutableListOf<String>()
                     request.operations.forEachIndexed { idx, op ->
                         val stepLabel = op.label.ifBlank { op.type }
@@ -554,7 +573,12 @@ fun Route.adminRoutes(
                                     val req = batchJson.decodeFromJsonElement<DepartmentAliasRequest>(op.payload)
                                     userService.removeCourseAlias(requireUuid(), req.alias)
                                 }
-                                "ROLLOVER_SEMESTER" -> userService.rolloverSemester(batchJson.decodeFromJsonElement(op.payload))
+                                "ROLLOVER_SEMESTER" -> {
+                                    val res = userService.rolloverSemester(batchJson.decodeFromJsonElement(op.payload))
+                                    if (res.previousSemester != res.currentSemester) {
+                                        semesterChanges.add(res.previousSemester to res.currentSemester)
+                                    }
+                                }
                                 "SANCTION_USER" -> userService.sanctionUser(requireUuid(), batchJson.decodeFromJsonElement(op.payload))
                                 "HIDE_QUESTION" -> {
                                     val req = batchJson.decodeFromJsonElement<ToggleHideRequest>(op.payload)
@@ -575,6 +599,18 @@ fun Route.adminRoutes(
                     }
                     AdminBatchCommitResultDto(committedCount = summary.size, summary = summary)
                 }
+                if (semesterChanges.isNotEmpty()) {
+                    val firstPrev = semesterChanges.first().first
+                    val lastNext = semesterChanges.last().second
+                    if (firstPrev != lastNext) {
+                        runCatching {
+                            notificationService?.notifySemesterChanged(firstPrev, lastNext)
+                        }.onFailure { ex ->
+                            call.application.environment.log.warn("[AdminRoutes] Batch semester change notification failed: ${ex.message}")
+                        }
+                    }
+                }
+                commitResult
             }
         }
 

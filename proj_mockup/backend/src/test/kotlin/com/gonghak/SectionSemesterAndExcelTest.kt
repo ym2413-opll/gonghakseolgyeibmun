@@ -629,4 +629,164 @@ class SectionSemesterAndExcelTest {
             }
         }
     }
+
+    @Test
+    fun testProfessorCustomCourseInSettingsAndSemesterChangeNotifications() = testApplication {
+        val client = createClient {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+        }
+
+        val adminId = prof1Id
+        transaction {
+            SystemSettingsTable.update({ SystemSettingsTable.settingKey eq "current_semester" }) {
+                it[settingValue] = "2026-2"
+            }
+            UsersTable.update({ UsersTable.id eq UUID.fromString(adminId) }) {
+                it[isAdmin] = true
+            }
+        }
+
+        try {
+            val noMailProfRes = client.post("/api/auth/register") {
+                contentType(ContentType.Application.Json)
+                setBody(
+                    RegisterRequest(
+                        role = UserRole.PROFESSOR,
+                        username = "prof_sem_nomail_${System.currentTimeMillis() % 100000}",
+                        password = "password1234",
+                        name = "무메일교수",
+                        department = "소프트웨어학부",
+                        email = null,
+                        courseIds = listOf(demoCourseId)
+                    )
+                )
+            }
+            assertEquals(HttpStatusCode.Created, noMailProfRes.status)
+            val noMailProfAuth = noMailProfRes.body<ApiResponse<AuthResponse>>().data!!
+
+            val withMailProfEmail = "sem.mail.${System.currentTimeMillis() % 100000}@kw.ac.kr"
+            val withMailProfRes = client.post("/api/auth/register") {
+                contentType(ContentType.Application.Json)
+                setBody(
+                    RegisterRequest(
+                        role = UserRole.PROFESSOR,
+                        username = "prof_sem_mail_${System.currentTimeMillis() % 100000}",
+                        password = "password1234",
+                        name = "메일교수",
+                        department = "소프트웨어학부",
+                        email = withMailProfEmail,
+                        courseIds = listOf(demoCourseId)
+                    )
+                )
+            }
+            assertEquals(HttpStatusCode.Created, withMailProfRes.status)
+            val withMailProfAuth = withMailProfRes.body<ApiResponse<AuthResponse>>().data!!
+
+            val customCode = "7777-2-${(1000..9999).random()}"
+            val updateCoursesRes = client.put("/api/courses/my") {
+                header(HttpHeaders.Authorization, "Bearer ${noMailProfAuth.token}")
+                contentType(ContentType.Application.Json)
+                setBody(
+                    UpdateUserCoursesRequest(
+                        courseIds = listOf(demoCourseId),
+                        newCourses = listOf(
+                            ProfessorSignupCourseInput(
+                                name = "설정직접추가강의",
+                                code = customCode,
+                                semester = "2026-겨울",
+                                section = "",
+                                department = "소프트웨어학부",
+                                completionType = "전공선택"
+                            )
+                        )
+                    )
+                )
+            }
+            assertEquals(HttpStatusCode.OK, updateCoursesRes.status)
+            val updatedCourses = updateCoursesRes.body<ApiResponse<List<CourseDto>>>().data!!
+            val createdCustom = updatedCourses.firstOrNull { it.name == "설정직접추가강의" && it.code == customCode }
+            assertNotNull(createdCustom, "Professor settings must allow creating custom courses just like signup")
+            assertEquals("2026-겨울", createdCustom.semester)
+            assertTrue(
+                createdCustom.professors.any { it.section == "미정" && it.id == noMailProfAuth.user.id },
+                "Empty section must default to 미정"
+            )
+
+            val forwardRes = client.post("/api/admin/semesters/rollover") {
+                header(HttpHeaders.Authorization, bearerToken(adminId))
+                contentType(ContentType.Application.Json)
+                setBody(SemesterRolloverRequest(targetSemester = "2026-겨울", autoLinkSameNameCourses = false))
+            }
+            assertEquals(HttpStatusCode.OK, forwardRes.status)
+
+            val stuNotifsForward = client.get("/api/notifications") {
+                header(HttpHeaders.Authorization, bearerToken(student1Id))
+            }.body<ApiResponse<List<NotificationDto>>>().data!!
+            assertTrue(
+                stuNotifsForward.any {
+                    it.type == "SEMESTER_CHANGED" && (it.title ?: "").contains("[새 학기 안내]") && (it.title ?: "").contains("2026-겨울학기")
+                }
+            )
+
+            val noMailNotifsForward = client.get("/api/notifications") {
+                header(HttpHeaders.Authorization, "Bearer ${noMailProfAuth.token}")
+            }.body<ApiResponse<List<NotificationDto>>>().data!!
+            assertTrue(
+                noMailNotifsForward.any {
+                    it.type == "SEMESTER_CHANGED" && (it.title ?: "").contains("[새 학기 안내]")
+                }
+            )
+
+            val withMailNotifsForward = client.get("/api/notifications") {
+                header(HttpHeaders.Authorization, "Bearer ${withMailProfAuth.token}")
+            }.body<ApiResponse<List<NotificationDto>>>().data!!
+            assertFalse(withMailNotifsForward.any { it.type == "SEMESTER_CHANGED" })
+
+            val withMailEmailsForward = transaction {
+                EmailLogsTable.select {
+                    EmailLogsTable.professorId eq UUID.fromString(withMailProfAuth.user.id)
+                }.map { it[EmailLogsTable.subject] to it[EmailLogsTable.body] }
+            }
+            assertTrue(
+                withMailEmailsForward.any { (subj, body) ->
+                    subj.contains("[새 학기 안내]") && subj.contains("2026-겨울학기") && body.contains("새 학기로 전환")
+                }
+            )
+
+            val backwardRes = client.post("/api/admin/semesters/rollover") {
+                header(HttpHeaders.Authorization, bearerToken(adminId))
+                contentType(ContentType.Application.Json)
+                setBody(SemesterRolloverRequest(targetSemester = "2026-2", autoLinkSameNameCourses = false))
+            }
+            assertEquals(HttpStatusCode.OK, backwardRes.status)
+
+            val stuNotifsBackward = client.get("/api/notifications") {
+                header(HttpHeaders.Authorization, bearerToken(student1Id))
+            }.body<ApiResponse<List<NotificationDto>>>().data!!
+            assertTrue(
+                stuNotifsBackward.any {
+                    it.type == "SEMESTER_CHANGED" && (it.title ?: "").contains("[학기 변경 안내]") && (it.title ?: "").contains("2026-2학기")
+                }
+            )
+
+            val withMailEmailsBackward = transaction {
+                EmailLogsTable.select {
+                    EmailLogsTable.professorId eq UUID.fromString(withMailProfAuth.user.id)
+                }.map { it[EmailLogsTable.subject] to it[EmailLogsTable.body] }
+            }
+            assertTrue(
+                withMailEmailsBackward.any { (subj, body) ->
+                    subj.contains("[학기 변경 안내]") && subj.contains("2026-2학기") && body.contains("변경되어 안내")
+                }
+            )
+        } finally {
+            transaction {
+                SystemSettingsTable.update({ SystemSettingsTable.settingKey eq "current_semester" }) {
+                    it[settingValue] = "2026-2"
+                }
+            }
+        }
+    }
 }

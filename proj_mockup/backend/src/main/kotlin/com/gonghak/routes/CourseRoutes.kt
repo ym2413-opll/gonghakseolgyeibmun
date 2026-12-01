@@ -12,6 +12,9 @@ import io.ktor.server.routing.*
 import java.util.UUID
 
 fun Route.courseRoutes(userService: UserService) {
+    val myCoursesUpdateLimiter = SlidingWindowRateLimiter(maxRequests = 20, windowMillis = 60_000L)
+    val myCustomCourseCreateLimiter = SlidingWindowRateLimiter(maxRequests = 5, windowMillis = 60_000L)
+
     route("/api/departments") {
         get {
             val departments = userService.getDepartments()
@@ -49,12 +52,26 @@ fun Route.courseRoutes(userService: UserService) {
 
         put("/my") {
             val user = call.requireAuthenticatedUser(userService) ?: return@put
+            val rateKey = "${user.id}|${call.clientRateLimitKey()}"
+            if (!myCoursesUpdateLimiter.allow(rateKey)) {
+                return@put call.respond(
+                    HttpStatusCode.TooManyRequests,
+                    ApiResponse<String>(success = false, message = "과목 설정 변경 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
+                )
+            }
             val request = call.receive<UpdateUserCoursesRequest>()
+            if (request.newCourses.isNotEmpty() && !myCustomCourseCreateLimiter.allow(rateKey)) {
+                return@put call.respond(
+                    HttpStatusCode.TooManyRequests,
+                    ApiResponse<String>(success = false, message = "강의 직접 추가 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
+                )
+            }
             try {
                 val updated = userService.updateUserCourses(
                     UUID.fromString(user.id),
                     request.courseIds,
-                    request.courseSelections
+                    request.courseSelections,
+                    request.newCourses
                 )
                 call.respond(
                     HttpStatusCode.OK,

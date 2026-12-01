@@ -5,6 +5,7 @@ import com.gonghak.dto.NotificationDto
 import com.gonghak.dto.ProfessorNotificationSettingDto
 import com.gonghak.dto.UpdateProfessorNotificationSettingRequest
 import com.gonghak.models.*
+import com.gonghak.util.SemesterUtils
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import java.time.LocalTime
@@ -695,6 +696,138 @@ class NotificationService(
                     createdAt = it[NotificationsTable.createdAt].toString()
                 )
             }
+    }
+
+    suspend fun notifySemesterChanged(
+        previousSemester: String,
+        currentSemester: String
+    ) {
+        val normPrev = SemesterUtils.normalizeSemester(previousSemester)
+        val normNext = SemesterUtils.normalizeSemester(currentSemester)
+        if (normPrev == normNext) return
+
+        val isNewSemester = SemesterUtils.compareSemesters(normNext, normPrev) > 0
+        val prevLabel = SemesterUtils.formatDisplayLabel(normPrev)
+        val nextLabel = SemesterUtils.formatDisplayLabel(normNext)
+
+        val notifTitle = if (isNewSemester) {
+            "[새 학기 안내] $nextLabel 시작"
+        } else {
+            "[학기 변경 안내] $nextLabel 적용"
+        }
+        val studentMessage = if (isNewSemester) {
+            "활성 학기가 ${prevLabel}에서 ${nextLabel}(으)로 전환되었습니다. 설정에서 새 학기 수강 과목을 확인·변경해 주세요."
+        } else {
+            "포털의 현재 활성 학기가 ${prevLabel}에서 ${nextLabel}(으)로 변경되었습니다. 과목 목록 및 질문 화면이 해당 학기 기준으로 표시됩니다."
+        }
+        val professorMessage = if (isNewSemester) {
+            "활성 학기가 ${prevLabel}에서 ${nextLabel}(으)로 전환되었습니다. 설정에서 새 학기 담당 교과목을 확인·추가해 주세요."
+        } else {
+            "포털의 현재 활성 학기가 ${prevLabel}에서 ${nextLabel}(으)로 변경되었습니다. 과목 목록 및 질문 화면이 해당 학기 기준으로 표시됩니다."
+        }
+
+        val (pendingEmails, pendingPushes) = dbQuery(workerManager.notificationDispatcher) {
+            val emailsToDispatch = mutableListOf<PendingEmailJob>()
+            val pushesToDispatch = mutableListOf<PendingPushJob>()
+
+            val profSettingsByProfId = ProfessorNotificationSettingsTable.selectAll()
+                .associateBy { it[ProfessorNotificationSettingsTable.professorId] }
+
+            val activeUsers = UsersTable.select { UsersTable.isWithdrawn eq false }.toList()
+            for (row in activeUsers) {
+                val userId = row[UsersTable.id].value
+                val role = runCatching { UserRole.valueOf(row[UsersTable.role]) }.getOrDefault(UserRole.STUDENT)
+
+                // Exclude timetable-only placeholder professor accounts that have no login or linked email
+                val isPortalAccount = when (role) {
+                    UserRole.STUDENT, UserRole.ADMIN -> true
+                    UserRole.PROFESSOR -> {
+                        row[UsersTable.passwordHash] != null ||
+                            !row[UsersTable.username].isNullOrBlank() ||
+                            !row[UsersTable.email].isNullOrBlank()
+                    }
+                }
+                if (!isPortalAccount) continue
+
+                if (role == UserRole.PROFESSOR) {
+                    val profSetting = profSettingsByProfId[userId]
+                    val targetEmail = profSetting?.get(ProfessorNotificationSettingsTable.notificationEmail)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: row[UsersTable.email]?.takeIf { it.isNotBlank() }
+
+                    // 교수 계정에 메일이 연동된 경우 포털 알림 대신 메일로 안내 발송
+                    if (!targetEmail.isNullOrBlank()) {
+                        emailService.enqueueSemesterChangeEmail(
+                            recipientEmail = targetEmail,
+                            professorId = userId,
+                            professorName = row[UsersTable.name].ifBlank { "교수" },
+                            previousSemester = normPrev,
+                            currentSemester = normNext,
+                            isNewSemester = isNewSemester
+                        )?.let { emailsToDispatch.add(it) }
+                        continue
+                    }
+
+                    val isQuiet = isNowInQuietHours(
+                        profSetting?.get(ProfessorNotificationSettingsTable.quietHoursEnabled) ?: false,
+                        profSetting?.get(ProfessorNotificationSettingsTable.quietHoursStart) ?: "22:00",
+                        profSetting?.get(ProfessorNotificationSettingsTable.quietHoursEnd) ?: "08:00"
+                    )
+                    val notifId = UUID.randomUUID()
+                    val safeTitle = notifTitle.take(200)
+                    NotificationsTable.insert {
+                        it[id] = notifId
+                        it[NotificationsTable.userId] = userId
+                        it[type] = NotificationType.SEMESTER_CHANGED.name
+                        it[title] = safeTitle
+                        it[message] = professorMessage
+                        it[referenceId] = null
+                        it[isRead] = false
+                        it[isHeld] = isQuiet
+                        it[releaseAt] = if (isQuiet) profSetting?.get(ProfessorNotificationSettingsTable.quietHoursEnd) else null
+                    }
+                    if (!isQuiet) {
+                        pushesToDispatch.add(
+                            PendingPushJob(
+                                userId = userId,
+                                notificationId = notifId,
+                                title = safeTitle,
+                                message = professorMessage,
+                                questionId = null
+                            )
+                        )
+                    }
+                } else {
+                    val notifId = UUID.randomUUID()
+                    val safeTitle = notifTitle.take(200)
+                    NotificationsTable.insert {
+                        it[id] = notifId
+                        it[NotificationsTable.userId] = userId
+                        it[type] = NotificationType.SEMESTER_CHANGED.name
+                        it[title] = safeTitle
+                        it[message] = studentMessage
+                        it[referenceId] = null
+                        it[isRead] = false
+                        it[isHeld] = false
+                        it[releaseAt] = null
+                    }
+                    pushesToDispatch.add(
+                        PendingPushJob(
+                            userId = userId,
+                            notificationId = notifId,
+                            title = safeTitle,
+                            message = studentMessage,
+                            questionId = null
+                        )
+                    )
+                }
+            }
+
+            emailsToDispatch to pushesToDispatch
+        }
+
+        pendingEmails.forEach { emailService.dispatchEmailAsync(it) }
+        webPushService?.dispatchPushAsync(pendingPushes)
     }
 
     suspend fun markAsRead(notificationId: UUID, userId: UUID): Boolean = dbQuery {

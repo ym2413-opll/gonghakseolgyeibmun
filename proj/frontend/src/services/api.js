@@ -1804,13 +1804,16 @@ export const api = {
     };
   },
 
-  async updateUserCourses(courseIds, courseSelections = []) {
+  async updateUserCourses(courseIds, courseSelections = [], newCourses = []) {
     const ids = Array.isArray(courseIds) ? [...new Set(courseIds.filter(Boolean))] : [];
     const cleanSelections = Array.isArray(courseSelections)
       ? courseSelections.filter((s) => s && s.courseId)
       : [];
-    if (ids.length === 0 && cleanSelections.length === 0) {
-      throw new Error('최소 1개 이상의 과목을 선택해야 합니다.');
+    const cleanNewCourses = Array.isArray(newCourses)
+      ? newCourses.filter((c) => c && c.name && String(c.name).trim())
+      : [];
+    if (ids.length === 0 && cleanSelections.length === 0 && cleanNewCourses.length === 0) {
+      throw new Error('최소 1개 이상의 과목을 선택하거나 직접 추가해야 합니다.');
     }
 
     if (USE_REMOTE_BACKEND) {
@@ -1822,7 +1825,11 @@ export const api = {
             'Content-Type': 'application/json',
             ...getAuthHeaders()
           },
-          body: JSON.stringify({ courseIds: ids, courseSelections: cleanSelections })
+          body: JSON.stringify({
+            courseIds: ids,
+            courseSelections: cleanSelections,
+            newCourses: cleanNewCourses
+          })
         });
         const body = await res.json().catch(() => ({}));
         if (res.ok && body.data) {

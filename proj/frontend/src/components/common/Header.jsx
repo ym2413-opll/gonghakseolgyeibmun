@@ -76,6 +76,15 @@ const Header = ({
     setShowNotifMenu(false);
     if (notif.questionId && onSelectQuestion) {
       onSelectQuestion(notif.questionId);
+    } else if (
+      notif.type === 'SEMESTER_CHANGED' ||
+      notif.type === 'semester_changed'
+    ) {
+      if (isProfessor && onOpenProfSettings) {
+        onOpenProfSettings();
+      } else if (onOpenSettings) {
+        onOpenSettings();
+      }
     }
   };
 

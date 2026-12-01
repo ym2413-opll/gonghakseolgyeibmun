@@ -1,9 +1,10 @@
 // src/components/common/SettingsModal.jsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import CoursePicker, { buildCourseSelectionsPayload } from './CoursePicker';
+import ProfessorCustomCourseAdder, { buildCustomDraftPickerCourses } from './ProfessorCustomCourseAdder';
 import AdminNicknameForm from '../admin/AdminNicknameForm';
 import HelpBubble from './HelpBubble';
 import { Sun, Moon, Leaf, Type, X, Check, BookOpen, Save, Bell, ShieldAlert, Sparkles } from 'lucide-react';
@@ -31,14 +32,48 @@ const SettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
     updateFontSize,
     updateHelpLevel
   } = useTheme();
-  const { currentUser, isStudent, isProfessor, isAdmin, allCourses, updateUserCourses } = useAuth();
+  const { currentUser, isStudent, isProfessor, isAdmin, allCourses, currentSemester, updateUserCourses } = useAuth();
   const { browserPermission, requestPermission, sendTestNotification } = useNotifications();
 
   const [selectedCourseIds, setSelectedCourseIds] = useState([]);
   const [sectionSelections, setSectionSelections] = useState({});
+  const [customCourses, setCustomCourses] = useState([]);
   const [courseSaving, setCourseSaving] = useState(false);
   const [courseStatus, setCourseStatus] = useState({ type: '', text: '' });
   const [notifTestStatus, setNotifTestStatus] = useState({ type: '', text: '' });
+
+  const customDraftPickerCourses = useMemo(
+    () =>
+      isProfessor
+        ? buildCustomDraftPickerCourses(
+            customCourses,
+            currentUser?.name || '본인',
+            currentUser?.department || ''
+          )
+        : [],
+    [isProfessor, customCourses, currentUser?.name, currentUser?.department]
+  );
+
+  const pickerCourses = useMemo(
+    () => (isProfessor ? [...customDraftPickerCourses, ...(allCourses || [])] : allCourses || []),
+    [isProfessor, customDraftPickerCourses, allCourses]
+  );
+
+  const pickerSelectedIds = useMemo(
+    () => (isProfessor ? [...customCourses.map((cc) => cc.id), ...selectedCourseIds] : selectedCourseIds),
+    [isProfessor, customCourses, selectedCourseIds]
+  );
+
+  const handlePickerSelectionChange = (nextIds) => {
+    if (!isProfessor) {
+      setSelectedCourseIds(nextIds);
+      return;
+    }
+    const nextIdSet = new Set(nextIds);
+    const customIdSet = new Set(customCourses.map((cc) => cc.id));
+    setCustomCourses((prev) => prev.filter((cc) => nextIdSet.has(cc.id)));
+    setSelectedCourseIds(nextIds.filter((id) => !customIdSet.has(id)));
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -59,6 +94,7 @@ const SettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
     });
     setSelectedCourseIds(initialIds);
     setSectionSelections(initSecMap);
+    setCustomCourses([]);
   }, [isOpen, currentUser?.courses, isProfessor]);
 
   useEffect(() => {
@@ -73,11 +109,11 @@ const SettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
   const canManageCourses = isStudent || isProfessor;
 
   const handleSaveCourses = async () => {
-    if (selectedCourseIds.length === 0) {
+    if (selectedCourseIds.length === 0 && (!isProfessor || customCourses.length === 0)) {
       setCourseStatus({
         type: 'error',
         text: isProfessor
-          ? '담당 교과목은 최소 1개 이상 선택해야 합니다.'
+          ? '담당 교과목을 최소 1개 이상 선택하거나 직접 추가해 주세요.'
           : '수강 과목은 최소 1개 이상 선택해야 합니다.'
       });
       return;
@@ -91,7 +127,11 @@ const SettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
         allCourses,
         isProfessor
       );
-      await updateUserCourses(selectedCourseIds, selectionsPayload);
+      const newCoursesPayload = isProfessor
+        ? customCourses.map(({ id: _unused, ...rest }) => rest)
+        : [];
+      await updateUserCourses(selectedCourseIds, selectionsPayload, newCoursesPayload);
+      setCustomCourses([]);
       if (onCoursesUpdated) await onCoursesUpdated();
       setCourseStatus({
         type: 'success',
@@ -403,15 +443,27 @@ const SettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
                 </div>
 
                 <CoursePicker
-                  courses={allCourses}
-                  selectedIds={selectedCourseIds}
-                  onChange={setSelectedCourseIds}
+                  courses={pickerCourses}
+                  selectedIds={pickerSelectedIds}
+                  onChange={handlePickerSelectionChange}
                   sectionMode={isProfessor ? 'multi' : 'single'}
                   sectionSelections={sectionSelections}
                   onSectionSelectionsChange={setSectionSelections}
                   label={isProfessor ? '담당 교과목' : '수강 과목'}
-                  helperText="최소 1개 이상"
+                  required={isProfessor ? customCourses.length === 0 : true}
+                  helperText={isProfessor ? '선택 또는 직접 추가' : '최소 1개 이상'}
                 />
+
+                {isProfessor && (
+                  <ProfessorCustomCourseAdder
+                    customCourses={customCourses}
+                    onChangeCustomCourses={setCustomCourses}
+                    currentSemester={currentSemester}
+                    defaultDepartment={currentUser?.department || ''}
+                    onError={(msg) => setCourseStatus(msg ? { type: 'error', text: msg } : { type: '', text: '' })}
+                    datalistId="settings-prof-section-options"
+                  />
+                )}
 
                 {courseStatus.text && (
                   <div

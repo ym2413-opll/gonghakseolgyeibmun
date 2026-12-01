@@ -27,6 +27,7 @@ object AdminTrashService {
     const val TYPE_QUESTION = "QUESTION"
     const val TYPE_ANSWER = "ANSWER"
     private const val GZIP_PREFIX = "GZIP:"
+    private const val MAX_DECOMPRESSED_SNAPSHOT_BYTES = 16 * 1024 * 1024 // 16MB GZIP bomb guard
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -49,9 +50,21 @@ object AdminTrashService {
     internal fun decompressSnapshot(stored: String): String {
         if (!stored.startsWith(GZIP_PREFIX)) return stored
         val compressed = Base64.getDecoder().decode(stored.removePrefix(GZIP_PREFIX))
-        return GZIPInputStream(ByteArrayInputStream(compressed)).use { gzip ->
-            gzip.readBytes().toString(Charsets.UTF_8)
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        GZIPInputStream(ByteArrayInputStream(compressed)).use { gzip ->
+            while (true) {
+                val read = gzip.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > MAX_DECOMPRESSED_SNAPSHOT_BYTES) {
+                    throw IllegalStateException("휴지통 스냅샷 압축 해제 크기 한도(16MB)를 초과했습니다.")
+                }
+                out.write(buf, 0, read)
+            }
         }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     @Serializable

@@ -171,8 +171,8 @@ export const AuthProvider = ({ children }) => {
     setShowHelpOnboarding(false);
   };
 
-  const updateUserCourses = useCallback(async (courseIds, courseSelections = []) => {
-    const updatedUser = await api.updateUserCourses(courseIds, courseSelections);
+  const updateUserCourses = useCallback(async (courseIds, courseSelections = [], newCourses = []) => {
+    const updatedUser = await api.updateUserCourses(courseIds, courseSelections, newCourses);
     if (updatedUser && updatedUser.id) {
       setCurrentUser((prev) => {
         const merged = { ...(prev || {}), ...updatedUser };

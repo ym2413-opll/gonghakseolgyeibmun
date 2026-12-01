@@ -45,7 +45,8 @@ enum class NotificationType {
     QUESTION_NEW,
     OTHER_PROFESSOR_QUESTION,
     ANSWER_NEW,
-    QUESTION_DELETED
+    QUESTION_DELETED,
+    SEMESTER_CHANGED
 }
 
 object NotificationTypeSerializer : KSerializer<NotificationType> {

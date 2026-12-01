@@ -263,6 +263,76 @@ object EmailThreadHtmlRenderer {
         return runCatching { instant.atZone(KST_ZONE).format(KST_FORMATTER) }.getOrDefault(instant.toString())
     }
 
+    fun renderSemesterChangeHtml(
+        professorName: String,
+        previousSemester: String,
+        currentSemester: String,
+        isNewSemester: Boolean
+    ): String {
+        val prevLabel = SemesterUtils.formatDisplayLabel(previousSemester)
+        val nextLabel = SemesterUtils.formatDisplayLabel(currentSemester)
+        val badgeText = if (isNewSemester) "새 학기 안내" else "학기 변경 안내"
+        val (badgeBg, badgeColor, badgeBorder) = if (isNewSemester) {
+            Triple("#f0fdf4", "#15803d", "#bbf7d0")
+        } else {
+            Triple("#eff6ff", "#1d4ed8", "#bfdbfe")
+        }
+        val heading = if (isNewSemester) {
+            "${nextLabel}가 시작되었습니다."
+        } else {
+            "활성 학기가 ${nextLabel}(으)로 변경되었습니다."
+        }
+        val intro = if (isNewSemester) {
+            "광운대학교 학업 Q&A 포럼의 활성 학기가 새 학기로 전환되어 안내 메일을 발송합니다."
+        } else {
+            "광운대학교 학업 Q&A 포럼의 현재 활성 학기가 변경되어 안내 메일을 발송합니다."
+        }
+        val guidance = if (isNewSemester) {
+            "포털에 로그인해 '화면 · 알림 설정' 또는 '알림 · 이메일 설정'에서 새 학기 담당 교과목을 선택하거나 직접 추가해 주세요. 이전 학기에 등록된 질문과 답변은 학기 연동 기록을 통해 계속 확인하실 수 있습니다."
+        } else {
+            "포털의 과목 목록과 질문 화면이 ${nextLabel} 기준으로 표시됩니다. 필요하신 경우 포털 설정에서 담당 교과목 선택 상태를 확인해 주세요."
+        }
+
+        val sb = StringBuilder(2048)
+        sb.append("<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"UTF-8\">")
+        sb.append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\">")
+        sb.append("</head><body style=\"margin:0;padding:0;background-color:#f4f4f5;color:#18181b;font-family:'Pretendard','Apple SD Gothic Neo','Malgun Gothic',-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.65;-webkit-font-smoothing:antialiased;\">")
+        sb.append("<div style=\"max-width:760px;margin:0 auto;padding:20px 14px 28px;\">")
+
+        sb.append("<div style=\"margin-bottom:14px;font-size:12px;color:#52525b;\">")
+        sb.append("<strong style=\"color:#18181b;\">광운대학교 교수질문센터</strong> &middot; ")
+        sb.append(escapeHtml(badgeText))
+        sb.append("</div>")
+
+        sb.append("<div style=\"background-color:#ffffff;border:1px solid #e4e4e7;border-radius:12px;padding:22px 24px;box-shadow:0 1px 2px rgba(0,0,0,0.04);\">")
+        sb.append("<div style=\"margin-bottom:12px;line-height:2.0;\">")
+        sb.append(renderPill(badgeText, badgeBg, badgeColor, badgeBorder, bold = true))
+        sb.append(renderPill("$prevLabel → $nextLabel", "#f4f4f5", "#18181b", "#e4e4e7", bold = true))
+        sb.append("</div>")
+
+        sb.append("<h1 style=\"margin:0 0 12px;font-size:19px;font-weight:700;color:#18181b;line-height:1.4;\">")
+        sb.append(escapeHtml(heading))
+        sb.append("</h1>")
+
+        sb.append("<p style=\"margin:0 0 14px;font-size:14px;color:#27272a;\">")
+        sb.append("안녕하십니까, ").append(escapeHtml(professorName)).append(" 교수님.<br>")
+        sb.append(escapeHtml(intro))
+        sb.append("</p>")
+
+        sb.append("<div style=\"background-color:#fafafa;border:1px solid #e4e4e7;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#27272a;\">")
+        sb.append("<div style=\"margin-bottom:4px;\"><strong>이전 학기:</strong> ").append(escapeHtml("$prevLabel ($previousSemester)")).append("</div>")
+        sb.append("<div><strong>").append(if (isNewSemester) "현재 학기:" else "변경된 학기:").append("</strong> ").append(escapeHtml("$nextLabel ($currentSemester)")).append("</div>")
+        sb.append("</div>")
+
+        sb.append("<p style=\"margin:0;font-size:14px;color:#3f3f46;\">")
+        sb.append(escapeHtml(guidance))
+        sb.append("</p>")
+        sb.append("</div>")
+
+        sb.append("</div></body></html>")
+        return sb.toString()
+    }
+
     fun renderThreadEmailHtml(snapshot: EmailThreadSnapshot): String {
         val catLabel = when (snapshot.category) {
             QuestionCategory.GRADE -> "성적"

@@ -1,11 +1,12 @@
 // src/components/professor/NotificationSettingsModal.jsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { api } from '../../services/api';
 import { CATEGORY_LIST } from '../../services/mockData';
 import CoursePicker, { buildCourseSelectionsPayload } from '../common/CoursePicker';
+import ProfessorCustomCourseAdder, { buildCustomDraftPickerCourses } from '../common/ProfessorCustomCourseAdder';
 import HelpBubble from '../common/HelpBubble';
 import {
   X,
@@ -39,7 +40,7 @@ const SCOPE_OPTIONS = [
 
 const NotificationSettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
   const { settings, updateAllSettings } = useTheme();
-  const { currentUser, allCourses, updateUserCourses } = useAuth();
+  const { currentUser, allCourses, currentSemester, updateUserCourses } = useAuth();
   const { updateProfSettings } = useNotifications();
 
   const [dndEnabled, setDndEnabled] = useState(true);
@@ -58,8 +59,36 @@ const NotificationSettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
   const [isSaving, setIsSaving] = useState(false);
   const [selectedCourseIds, setSelectedCourseIds] = useState([]);
   const [sectionSelections, setSectionSelections] = useState({});
+  const [customCourses, setCustomCourses] = useState([]);
   const [courseError, setCourseError] = useState('');
   const savedTimerRef = useRef(null);
+
+  const customDraftPickerCourses = useMemo(
+    () =>
+      buildCustomDraftPickerCourses(
+        customCourses,
+        currentUser?.name || '본인',
+        currentUser?.department || ''
+      ),
+    [customCourses, currentUser?.name, currentUser?.department]
+  );
+
+  const pickerCourses = useMemo(
+    () => [...customDraftPickerCourses, ...(allCourses || [])],
+    [customDraftPickerCourses, allCourses]
+  );
+
+  const pickerSelectedIds = useMemo(
+    () => [...customCourses.map((cc) => cc.id), ...selectedCourseIds],
+    [customCourses, selectedCourseIds]
+  );
+
+  const handlePickerSelectionChange = (nextIds) => {
+    const nextIdSet = new Set(nextIds);
+    const customIdSet = new Set(customCourses.map((cc) => cc.id));
+    setCustomCourses((prev) => prev.filter((cc) => nextIdSet.has(cc.id)));
+    setSelectedCourseIds(nextIds.filter((id) => !customIdSet.has(id)));
+  };
 
   useEffect(() => {
     return () => {
@@ -82,6 +111,7 @@ const NotificationSettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
     });
     setSelectedCourseIds(ids);
     setSectionSelections(initSecMap);
+    setCustomCourses([]);
     setCourseError('');
   }, [isOpen, currentUser?.courses]);
 
@@ -148,8 +178,8 @@ const NotificationSettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
   const handleSave = async () => {
     if (isSaving) return;
     setCourseError('');
-    if (selectedCourseIds.length === 0) {
-      setCourseError('담당 교과목은 최소 1개 이상 선택해야 합니다.');
+    if (selectedCourseIds.length === 0 && customCourses.length === 0) {
+      setCourseError('담당 교과목을 최소 1개 이상 선택하거나 직접 추가해 주세요.');
       return;
     }
     if (emailScope !== 'NONE') {
@@ -171,7 +201,9 @@ const NotificationSettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
         allCourses,
         true
       );
-      await updateUserCourses(selectedCourseIds, selectionsPayload);
+      const newCoursesPayload = customCourses.map(({ id: _unused, ...rest }) => rest);
+      await updateUserCourses(selectedCourseIds, selectionsPayload, newCoursesPayload);
+      setCustomCourses([]);
 
       const settingsPayload = {
         dndEnabled,
@@ -243,14 +275,24 @@ const NotificationSettingsModal = ({ isOpen, onClose, onCoursesUpdated }) => {
             />
 
             <CoursePicker
-              courses={allCourses}
-              selectedIds={selectedCourseIds}
-              onChange={setSelectedCourseIds}
+              courses={pickerCourses}
+              selectedIds={pickerSelectedIds}
+              onChange={handlePickerSelectionChange}
               sectionMode="multi"
               sectionSelections={sectionSelections}
               onSectionSelectionsChange={setSectionSelections}
               label="담당 교과목"
-              helperText="최소 1개 이상"
+              required={customCourses.length === 0}
+              helperText="선택 또는 직접 추가"
+            />
+
+            <ProfessorCustomCourseAdder
+              customCourses={customCourses}
+              onChangeCustomCourses={setCustomCourses}
+              currentSemester={currentSemester}
+              defaultDepartment={currentUser?.department || ''}
+              onError={setCourseError}
+              datalistId="prof-notif-settings-section-options"
             />
           </div>
 

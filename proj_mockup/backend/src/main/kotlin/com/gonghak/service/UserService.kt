@@ -1357,8 +1357,15 @@ class UserService {
                 throw IllegalArgumentException("개설 학기는 현재 학기와 바로 다음 학기(계절학기 포함)만 선택할 수 있습니다.")
             }
             val rawDept = PasswordSecurity.sanitizeInput(item.department).trim().ifBlank { professorDept }
-            val rawCollege = PasswordSecurity.sanitizeInput(item.college).trim()
-            val (_, finalCollege, finalDept) = resolveCourseOrganizationInternal("DEPARTMENT", rawCollege, rawDept)
+            val resolvedDept = if (rawDept.isBlank() || rawDept == "전체" || rawDept.endsWith(" 전체")) {
+                professorDept.ifBlank { "공통" }
+            } else {
+                DatabaseFactory.resolveCanonicalDepartmentName(rawDept)
+            }
+            // Do not allow arbitrary college creation from professor custom-course input; derive from existing department catalog.
+            val matchedCollege = DatabaseFactory.resolveDepartmentRow(resolvedDept)?.get(DepartmentsTable.college)
+            val finalCollege = matchedCollege?.takeIf { it.isNotBlank() } ?: "광운대학교"
+            val finalDept = resolvedDept
             val rawCompType = PasswordSecurity.sanitizeInput(item.completionType).take(50).trim()
             val cleanCompType = when (rawCompType) {
                 "", "전선" -> "전공선택"
@@ -2318,7 +2325,8 @@ class UserService {
     suspend fun updateUserCourses(
         userId: UUID,
         rawCourseIds: List<String>,
-        rawSelections: List<CourseSelectionItemDto> = emptyList()
+        rawSelections: List<CourseSelectionItemDto> = emptyList(),
+        newCourses: List<ProfessorSignupCourseInput> = emptyList()
     ): List<CourseDto> = dbQuery {
         val user = UsersTable.select { UsersTable.id eq userId }.singleOrNull()
             ?: throw IllegalArgumentException("사용자를 찾을 수 없습니다.")
@@ -2326,18 +2334,31 @@ class UserService {
         val explicitSelections = normalizeCourseSelections(rawCourseIds, rawSelections)
         val validCourseUuids = explicitSelections.keys.toList()
 
-        if (validCourseUuids.isEmpty()) {
-            throw IllegalArgumentException("최소 1개 이상의 과목을 선택해 주세요.")
-        }
-
         val role = runCatching { UserRole.valueOf(user[UsersTable.role]) }.getOrDefault(UserRole.STUDENT)
         if (role == UserRole.PROFESSOR) {
+            if (validCourseUuids.isEmpty() && newCourses.isEmpty()) {
+                throw IllegalArgumentException("담당 교과목을 최소 1개 이상 선택하거나 직접 추가해 주세요.")
+            }
+            if (validCourseUuids.isNotEmpty()) {
+                assignProfessorToCoursesInternal(userId, validCourseUuids, explicitSelections)
+            }
+            val createdCustomUuids = if (newCourses.isNotEmpty()) {
+                createProfessorSignupCoursesInternal(userId, user[UsersTable.department], newCourses)
+            } else {
+                emptyList()
+            }
+            val finalCourseUuids = (validCourseUuids + createdCustomUuids).distinct()
+            if (finalCourseUuids.isEmpty()) {
+                throw IllegalArgumentException("담당 교과목을 최소 1개 이상 선택하거나 직접 추가해 주세요.")
+            }
             CourseProfessorsTable.deleteWhere {
                 (CourseProfessorsTable.professorId eq userId) and
-                    (CourseProfessorsTable.courseId notInList validCourseUuids)
+                    (CourseProfessorsTable.courseId notInList finalCourseUuids)
             }
-            assignProfessorToCoursesInternal(userId, validCourseUuids, explicitSelections)
         } else {
+            if (validCourseUuids.isEmpty()) {
+                throw IllegalArgumentException("최소 1개 이상의 과목을 선택해 주세요.")
+            }
             EnrollmentsTable.deleteWhere {
                 (EnrollmentsTable.studentId eq userId) and
                     (EnrollmentsTable.courseId notInList validCourseUuids)

@@ -391,7 +391,8 @@ data class AdminBatchCommitResultDto(
 @Serializable
 data class UpdateUserCoursesRequest(
     val courseIds: List<String> = emptyList(),
-    val courseSelections: List<CourseSelectionItemDto> = emptyList()
+    val courseSelections: List<CourseSelectionItemDto> = emptyList(),
+    val newCourses: List<ProfessorSignupCourseInput> = emptyList()
 )
 
 @Serializable
